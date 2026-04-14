@@ -1,0 +1,514 @@
+// ==UserScript==
+// @name         🚫 抖音关键词广告跳过器
+// @namespace    https://github.com/lipop/douyin-skipper
+// @version      1.3.3
+// @description  检测抖音网页版当前视频中的关键词（标题/描述/作者/广告标记），自动跳过到下一条。图标已应用纯 CSS 模拟的蓝色流体玻璃球，尺寸缩小，位置在右上角。
+// @author       Lipop
+// @match        https://www.douyin.com/*
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_addStyle
+// @run-at       document-end
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  // ─────────────────────────────────────────
+  //  配置默认值
+  // ─────────────────────────────────────────
+  const STORAGE_KEY_KEYWORDS = 'dy_skipper_keywords';
+  const STORAGE_KEY_ENABLED  = 'dy_skipper_enabled';
+  const STORAGE_KEY_DELAY    = 'dy_skipper_delay';
+  const CHECK_INTERVAL_MS    = 800;   // 轮询间隔（毫秒）
+  const DEFAULT_DELAY_MS     = 600;   // 识别后延迟跳过（毫秒）
+
+  let keywords = GM_getValue(STORAGE_KEY_KEYWORDS, ['天龙八部', '广告', '充值', '限时礼包']);
+  let enabled  = GM_getValue(STORAGE_KEY_ENABLED, true);
+  let skipDelay = GM_getValue(STORAGE_KEY_DELAY, DEFAULT_DELAY_MS);
+  let lastSkippedText = '';
+  let skipLock = false;
+
+  // ─────────────────────────────────────────
+  //  获取当前可见视频的文字内容
+  // ─────────────────────────────────────────
+  const TEXT_SELECTORS = [
+    // 视频描述 / 标题
+    '[class*="video-desc"]',
+    '[class*="desc-text"]',
+    '[class*="title-desc"]',
+    '[class*="video-info"]',
+    '[class*="aweme-desc"]',
+    // 作者昵称
+    '[class*="nick-name"]',
+    '[class*="author-title"]',
+    '[class*="user-name"]',
+    // 广告角标
+    '[class*="ad-tag"]',
+    '[class*="ad-label"]',
+    '[class*="promote"]',
+    '[class*="sponsor"]',
+    // 购买 / 商品信息
+    '[class*="shop-info"]',
+    '[class*="product-title"]',
+    '[class*="commerce"]',
+    // 通用兜底 —— 只取播放器容器内的第一层文字节点
+    '.swiper-slide-active [class*="desc"]',
+    '.swiper-slide-active [class*="text"]',
+  ];
+
+  function getCurrentVideoText() {
+    const parts = [];
+
+    // 1. 优先读取当前活动 slide 里的文字
+    const activeSlide = document.querySelector('.swiper-slide-active, [class*="slide-active"]');
+    const root = activeSlide || document;
+
+    TEXT_SELECTORS.forEach(sel => {
+      try {
+        root.querySelectorAll(sel).forEach(el => {
+          const t = el.innerText?.trim();
+          if (t) parts.push(t);
+        });
+      } catch (_) {}
+    });
+
+    // 2. 也扫描固定在屏幕底部的信息栏（抖音把描述/作者放在 fixed 层）
+    document.querySelectorAll('[class*="video-info"], [class*="author"], [class*="desc"]').forEach(el => {
+      const style = window.getComputedStyle(el);
+      if (style.position === 'fixed' || style.position === 'sticky') {
+        const t = el.innerText?.trim();
+        if (t) parts.push(t);
+      }
+    });
+
+    return parts.join(' ');
+  }
+
+  // ─────────────────────────────────────────
+  //  跳过动作：模拟下键 / 点击下一个按钮
+  // ─────────────────────────────────────────
+  function skipToNext() {
+    // 优先点击"下一个"箭头按钮
+    const nextBtn = document.querySelector(
+      '[class*="next-btn"], [class*="arrow-down"], [class*="slideDown"], [data-e2e="feed-next"]'
+    );
+    if (nextBtn) {
+      nextBtn.click();
+      return;
+    }
+
+    // 回退：派发 ArrowDown 键盘事件
+    const target = document.activeElement || document.body;
+    ['keydown', 'keyup'].forEach(type => {
+      target.dispatchEvent(new KeyboardEvent(type, {
+        key: 'ArrowDown', code: 'ArrowDown', keyCode: 40,
+        bubbles: true, cancelable: true
+      }));
+    });
+
+    // 再尝试 wheel 事件（有些抖音版本靠滚轮换页）
+    document.body.dispatchEvent(new WheelEvent('wheel', {
+      deltaY: 800, bubbles: true, cancelable: true
+    }));
+  }
+
+  // ─────────────────────────────────────────
+  //  主检测逻辑
+  // ─────────────────────────────────────────
+  function check() {
+    if (!enabled || skipLock || keywords.length === 0) return;
+
+    const text = getCurrentVideoText();
+    if (!text || text === lastSkippedText) return;
+
+    const lower = text.toLowerCase();
+    const hit = keywords.find(kw => kw && lower.includes(kw.toLowerCase()));
+
+    if (hit) {
+      lastSkippedText = text;
+      skipLock = true;
+      showToast(`⏭ 检测到「${hit}」，即将跳过…`);
+      setTimeout(() => {
+        skipToNext();
+        setTimeout(() => { skipLock = false; }, 1500);
+      }, skipDelay);
+    }
+  }
+
+  setInterval(check, CHECK_INTERVAL_MS);
+
+  // ─────────────────────────────────────────
+  //  Toast 提示
+  // ─────────────────────────────────────────
+  function showToast(msg) {
+    let toast = document.getElementById('dy-skipper-toast');
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.id = 'dy-skipper-toast';
+      document.body.appendChild(toast);
+    }
+    toast.textContent = msg;
+    toast.style.opacity = '1';
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(() => { toast.style.opacity = '0'; }, 2500);
+  }
+
+  // ─────────────────────────────────────────
+  //  设置面板 UI
+  // ─────────────────────────────────────────
+  GM_addStyle(`
+    /* Toast */
+    #dy-skipper-toast {
+      position: fixed;
+      top: 80px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(255,60,60,0.92);
+      color: #fff;
+      font-size: 14px;
+      font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      padding: 8px 20px;
+      border-radius: 20px;
+      z-index: 2147483647;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.3s;
+      white-space: nowrap;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+    }
+
+    /* 悬浮触发按钮 - 用纯 CSS 模拟蓝色流体玻璃球，无符号，无星星 */
+    #dy-skipper-fab {
+      position: fixed;
+      right: 20px;
+      top: 120px;
+      width: 34px; /* 缩小但可见，保持 1.3.1 的 34px */
+      height: 34px;
+      border-radius: 50%;
+      cursor: pointer;
+      z-index: 2147483646;
+      user-select: none;
+      transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+      
+      /* 核心玻璃球质感： Radial Gradient 深度和发光 */
+      background: radial-gradient(circle at 35% 35%, rgba(135, 206, 235, 0.7) 0%, rgba(30, 144, 255, 1) 40%, rgba(0, 0, 128, 0.9) 100%);
+      
+      /* 外部和内部发光，模拟图片深度 */
+      box-shadow: 
+        0 4px 16px rgba(30, 144, 255, 0.5), /* 外部光晕 */
+        inset 0 -3px 8px rgba(0, 0, 0, 0.3),  /* 内部阴影，增加深度 */
+        inset 0 2px 4px rgba(255, 255, 255, 0.4); /* 内部顶部反光 */
+    }
+
+    /* 模拟流体运动：使用一个旋转的不规则渐变伪元素 */
+    #dy-skipper-fab::after {
+      content: '';
+      position: absolute;
+      top: 0; left: 0; right: 0; bottom: 0;
+      border-radius: 50%;
+      /* 使用不规则的 border-radius 旋转来模拟流体波浪 */
+      background: linear-gradient(135deg, rgba(135, 206, 235, 0.3) 0%, rgba(30, 144, 255, 0.7) 100%);
+      opacity: 0.6;
+      border-radius: 41% 59% 47% 53% / 46% 54% 39% 61% ; /* 极度不规则，模拟水滴 */
+      transform: scale(0.9);
+      transform-origin: 52% 48%; /* 动画中心 */
+      animation: simulateFluid 6s infinite linear;
+    }
+
+    /* 模拟光斑 */
+    #dy-skipper-fab::before {
+      content: '';
+      position: absolute;
+      width: 2px; height: 2px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.9);
+      top: 10%; left: 20%;
+      box-shadow: 0 0 2px 1px rgba(255, 255, 255, 0.7);
+    }
+
+    /* 移除所有文本和符号（🚫），让球完全纯粹 */
+    #dy-skipper-fab span {
+      display: none;
+    }
+
+    /* 流体模拟动画 */
+    @keyframes simulateFluid {
+      0% { transform: scale(0.9) rotate(0deg); border-radius: 41% 59% 47% 53% / 46% 54% 39% 61%; }
+      50% { transform: scale(0.95) rotate(180deg); border-radius: 55% 45% 59% 41% / 49% 51% 61% 39%; }
+      100% { transform: scale(0.9) rotate(360deg); border-radius: 41% 59% 47% 53% / 46% 54% 39% 61%; }
+    }
+
+    #dy-skipper-fab:hover {
+      transform: scale(1.1); /* 简单的悬停缩放，不旋转 */
+      box-shadow: 
+        0 6px 20px rgba(30, 144, 255, 0.7),
+        inset 0 -3px 8px rgba(0, 0, 0, 0.4),
+        inset 0 2px 4px rgba(255, 255, 255, 0.5);
+    }
+
+    #dy-skipper-fab.off { 
+      background: rgba(100, 100, 100, 0.8); 
+      box-shadow: 0 3px 12px rgba(0, 0, 0, 0.3); 
+    }
+    #dy-skipper-fab.off::after {
+      display: none;
+    }
+    #dy-skipper-fab.off::before {
+      display: none;
+    }
+
+    /* 设置面板 - 位置已对齐按钮 */
+    #dy-skipper-panel {
+      position: fixed;
+      right: 65px;
+      top: 120px;
+      width: 300px;
+      background: #1a1a2e;
+      border: 1px solid #ff4444;
+      border-radius: 14px;
+      padding: 16px;
+      z-index: 2147483645;
+      color: #eee;
+      font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      font-size: 13px;
+      box-shadow: 0 8px 40px rgba(0,0,0,0.6);
+      display: none;
+      opacity: 0;
+      transform: translateX(10px);
+      transition: opacity 0.2s, transform 0.2s;
+    }
+    #dy-skipper-panel.visible { 
+      display: block; 
+      opacity: 1;
+      transform: translateX(0);
+    }
+
+    #dy-skipper-panel h3 {
+      margin: 0 0 12px 0;
+      font-size: 15px;
+      color: #ff6666;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dsp-row {
+      display: flex;
+      align-items: center;
+      margin-bottom: 10px;
+      gap: 8px;
+    }
+
+    .dsp-label { color: #aaa; min-width: 70px; }
+
+    .dsp-toggle {
+      width: 42px; height: 22px;
+      border-radius: 11px;
+      background: #333;
+      position: relative;
+      cursor: pointer;
+      transition: background 0.25s;
+      flex-shrink: 0;
+    }
+    .dsp-toggle.on { background: #ff4444; }
+    .dsp-toggle::after {
+      content: '';
+      position: absolute;
+      top: 3px; left: 3px;
+      width: 16px; height: 16px;
+      background: #fff;
+      border-radius: 50%;
+      transition: left 0.25s;
+    }
+    .dsp-toggle.on::after { left: 23px; }
+
+    .dsp-kw-list {
+      max-height: 180px;
+      overflow-y: auto;
+      margin-bottom: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .dsp-kw-list::-webkit-scrollbar { width: 4px; }
+    .dsp-kw-list::-webkit-scrollbar-thumb { background: #444; border-radius: 2px; }
+
+    .dsp-kw-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #252545;
+      border-radius: 8px;
+      padding: 5px 10px;
+    }
+    .dsp-kw-item span { color: #e0e0ff; flex: 1; word-break: break-all; }
+    .dsp-kw-del {
+      cursor: pointer;
+      color: #ff6666;
+      font-size: 16px;
+      padding: 0 2px;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+    .dsp-kw-del:hover { color: #ff2020; }
+
+    .dsp-add-row { display: flex; gap: 6px; }
+    .dsp-input {
+      flex: 1;
+      background: #252545;
+      border: 1px solid #444;
+      border-radius: 8px;
+      padding: 6px 10px;
+      color: #fff;
+      font-size: 13px;
+      outline: none;
+    }
+    .dsp-input:focus { border-color: #ff4444; }
+
+    .dsp-btn {
+      background: #ff4444;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 6px 12px;
+      cursor: pointer;
+      font-size: 13px;
+      transition: background 0.2s;
+    }
+    .dsp-btn:hover { background: #ff2020; }
+
+    .dsp-delay-row input[type=range] {
+      flex: 1;
+      accent-color: #ff4444;
+    }
+    .dsp-delay-val { color: #ff9999; min-width: 42px; text-align: right; }
+
+    .dsp-footer {
+      margin-top: 12px;
+      color: #666;
+      font-size: 11px;
+      text-align: center;
+    }
+  `);
+
+  // ─── 悬浮按钮 ───
+  const fab = document.createElement('div');
+  fab.id = 'dy-skipper-fab';
+  fab.title = '抖音广告跳过器（运行中）';
+  // 保留 DOM 以便 off 状态显示，但 span 文本将被 CSS 隐藏
+  fab.innerHTML = '<span>🚫</span>'; 
+  if (!enabled) fab.classList.add('off');
+  document.body.appendChild(fab);
+
+  // ─── 面板 ───
+  const panel = document.createElement('div');
+  panel.id = 'dy-skipper-panel';
+  panel.innerHTML = `
+    <h3><span style="display:none">🚫</span> 广告关键词跳过器</h3>
+
+    <div class="dsp-row">
+      <span class="dsp-label">插件开关</span>
+      <div class="dsp-toggle ${enabled ? 'on' : ''}" id="dsp-toggle"></div>
+      <span id="dsp-status" style="color:${enabled ? '#ff6666' : '#666'};margin-left:6px">
+        ${enabled ? '运行中' : '已暂停'}
+      </span>
+    </div>
+
+    <div class="dsp-row dsp-delay-row">
+      <span class="dsp-label">跳过延迟</span>
+      <input type="range" id="dsp-delay" min="0" max="2000" step="100" value="${skipDelay}">
+      <span class="dsp-delay-val" id="dsp-delay-val">${skipDelay}ms</span>
+    </div>
+
+    <div style="color:#aaa;margin-bottom:6px">关键词列表（识别到任意一个即跳过）：</div>
+    <div class="dsp-kw-list" id="dsp-kw-list"></div>
+
+    <div class="dsp-add-row">
+      <input class="dsp-input" id="dsp-kw-input" placeholder="输入关键词，回车添加…" maxlength="30">
+      <button class="dsp-btn" id="dsp-add-btn">添加</button>
+    </div>
+
+    <div class="dsp-footer">匹配不区分大小写 · 支持中英文</div>
+  `;
+  document.body.appendChild(panel);
+
+  function renderKeywords() {
+    const list = document.getElementById('dsp-kw-list');
+    list.innerHTML = '';
+    if (keywords.length === 0) {
+      list.innerHTML = '<div style="color:#555;text-align:center;padding:8px">暂无关键词</div>';
+      return;
+    }
+    keywords.forEach((kw, i) => {
+      const item = document.createElement('div');
+      item.className = 'dsp-kw-item';
+      item.innerHTML = `<span>${kw}</span><span class="dsp-kw-del" data-i="${i}">✕</span>`;
+      list.appendChild(item);
+    });
+  }
+
+  renderKeywords();
+
+  // 删除关键词
+  document.getElementById('dsp-kw-list').addEventListener('click', e => {
+    const del = e.target.closest('.dsp-kw-del');
+    if (!del) return;
+    const i = parseInt(del.dataset.i);
+    keywords.splice(i, 1);
+    GM_setValue(STORAGE_KEY_KEYWORDS, keywords);
+    renderKeywords();
+  });
+
+  // 添加关键词
+  function addKeyword() {
+    const input = document.getElementById('dsp-kw-input');
+    const kw = input.value.trim();
+    if (!kw) return;
+    if (keywords.includes(kw)) { input.value = ''; return; }
+    keywords.push(kw);
+    GM_setValue(STORAGE_KEY_KEYWORDS, keywords);
+    renderKeywords();
+    input.value = '';
+    // 滚到底部
+    const list = document.getElementById('dsp-kw-list');
+    list.scrollTop = list.scrollHeight;
+  }
+
+  document.getElementById('dsp-add-btn').addEventListener('click', addKeyword);
+  document.getElementById('dsp-kw-input').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); addKeyword(); }
+  });
+
+  // 开关切换
+  document.getElementById('dsp-toggle').addEventListener('click', () => {
+    enabled = !enabled;
+    GM_setValue(STORAGE_KEY_ENABLED, enabled);
+    document.getElementById('dsp-toggle').classList.toggle('on', enabled);
+    document.getElementById('dsp-status').textContent = enabled ? '运行中' : '已暂停';
+    document.getElementById('dsp-status').style.color = enabled ? '#ff6666' : '#666';
+    fab.classList.toggle('off', !enabled);
+    fab.title = enabled ? '抖音广告跳过器（运行中）' : '抖音广告跳过器（已暂停）';
+  });
+
+  // 延迟滑块
+  document.getElementById('dsp-delay').addEventListener('input', e => {
+    skipDelay = parseInt(e.target.value);
+    GM_setValue(STORAGE_KEY_DELAY, skipDelay);
+    document.getElementById('dsp-delay-val').textContent = skipDelay + 'ms';
+  });
+
+  // 悬浮按钮：点击展开/收起面板
+  fab.addEventListener('click', () => {
+    panel.classList.toggle('visible');
+  });
+
+  // 点击面板外部关闭
+  document.addEventListener('click', e => {
+    if (!panel.contains(e.target) && e.target !== fab) {
+      panel.classList.remove('visible');
+    }
+  }, true);
+
+  console.log('[DY Skipper] 已加载，当前关键词：', keywords);
+})();
